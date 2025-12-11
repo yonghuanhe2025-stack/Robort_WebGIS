@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>先图后摄（一次性检测）</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html, body { margin:0; height:100%; background:#000; }
+    #wrap { position:relative; height:100%; width:100%; background:#000; }
+    video, img { display:block; width:100%; height:100%; object-fit:cover; background:#000; }
+    .hint {
+      position:absolute; left:0; right:0; bottom:0;
+      padding:10px 14px; color:#fff; font-size:14px;
+      background:rgba(0,0,0,.35); text-shadow:0 1px 2px rgba(0,0,0,.5);
+      font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei";
+      pointer-events:none;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap"></div>
+
+  <script>
+    // 配置：占位图路径（建议放在站点根 /logo/camera.jpg）
+    const FALLBACK_IMG = new URL('/logo/camera.jpg', location.origin).href;
+    const FIRST_DELAY_MS = 3000; // 3 秒后做“唯一一次”检测
+
+    const wrap = document.getElementById('wrap');
+    let currentStream = null;
+    let rvfcId = null;
+    let watchdogTimer = null;
+    let lastFrameTs = 0;
+
+    // --- UI ---
+    function showImage(message) {
+      stopStream();
+      wrap.innerHTML = '';
+      const img = document.createElement('img');
+      img.alt = '占位图';
+      img.src = FALLBACK_IMG;
+      wrap.appendChild(img);
+      if (message) {
+        const hint = document.createElement('div');
+        hint.className = 'hint';
+        hint.textContent = message;
+        wrap.appendChild(hint);
+      }
+    }
+
+    function showVideo(stream) {
+      wrap.innerHTML = '';
+      const v = document.createElement('video');
+      v.id = 'live';
+      v.autoplay = true;
+      v.muted = true;
+      v.playsInline = true;
+      v.srcObject = stream;
+      wrap.appendChild(v);
+      attachSingleUseGuards(stream, v);
+    }
+
+    // --- 清理 ---
+    function stopStream() {
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+        currentStream = null;
+      }
+      if (rvfcId && 'cancelAnimationFrame' in window) {
+        cancelAnimationFrame(rvfcId);
+        rvfcId = null;
+      }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+    }
+
+    // --- 仅保证“运行中异常时切回图片”，不做任何重试 ---
+    function attachSingleUseGuards(stream, videoEl) {
+      const [track] = stream.getVideoTracks();
+      if (!track) return;
+
+      // 结束/静音/失活 -> 切回图片（不重试）
+      track.addEventListener('ended',  () => showImage('摄像头已结束'));
+      track.addEventListener('mute',   () => showImage('摄像头不可用'));
+      stream.addEventListener?.('inactive', () => showImage('摄像头流失效'));
+
+      // 帧看门狗：3s 无新帧 -> 切回图片（不重试）
+      lastFrameTs = performance.now();
+      if (videoEl.requestVideoFrameCallback) {
+        const pump = () => {
+          rvfcId = videoEl.requestVideoFrameCallback(() => {
+            lastFrameTs = performance.now();
+            pump();
+          });
+        };
+        pump();
+      }
+      watchdogTimer = setInterval(() => {
+        if (!track || track.readyState === 'ended' || performance.now() - lastFrameTs > 3000) {
+          showImage('摄像头画面中断');
+        }
+      }, 1000);
+
+      // 设备变更仅在“当前有流”时用于回图（不做重新尝试）
+      if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) {
+        navigator.mediaDevices.ondevicechange = async () => {
+          try {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const hasCam = devs.some(d => d.kind === 'videoinput');
+            if (!hasCam) showImage('摄像头已移除');
+          } catch {
+            showImage('设备变更导致摄像头不可用');
+          }
+        };
+      }
+    }
+
+    // --- 仅一次检测并尝试打开 ---
+    async function oneShotOpenCamera() {
+      try {
+        // 优先枚举一次：无摄像头则保持图片并退出
+        let hasCam = false;
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          hasCam = devs.some(d => d.kind === 'videoinput');
+        } catch { hasCam = false; }
+
+        if (!hasCam) {
+          // 需求：检测不到 -> 继续显示图片，不再重试
+          showImage('未检测到摄像头设备');
+          return;
+        }
+
+        // 存在摄像头则尝试一次 getUserMedia
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        currentStream = stream;
+        showVideo(stream);
+      } catch (err) {
+        // 权限拒绝/占用/不安全上下文等 -> 保持图片，不再重试
+        const reason =
+          err?.name === 'NotAllowedError' ? '已拒绝摄像头权限' :
+          err?.name === 'NotFoundError'   ? '未检测到摄像头设备' :
+          '摄像头不可用';
+        showImage(reason);
+      }
+    }
+
+    // 1) 启动即显示图片
+    showImage();
+
+    // 2) 3 秒后做“唯一一次”检测与尝试
+    setTimeout(oneShotOpenCamera, FIRST_DELAY_MS);
+
+    // 可选：页面回前台不做自动尝试，只维持当前状态
+    // 如需回前台时再“唯一尝试一次”，可取消注释下一段：
+    // document.addEventListener('visibilitychange', () => {
+    //   if (document.visibilityState === 'visible' && !currentStream) {
+    //     oneShotOpenCamera();
+    //   }
+    // });
+  </script>
+</body>
+</html>

@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <title>WebGIS MQTT 轨迹显示（前端独立）</title>
+
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        crossorigin=""
+    />
+
+    <style>
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans",
+                "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        header {
+            padding: 8px 16px;
+            background: #1f2933;
+            color: #f9fafb;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        header .title {
+            font-size: 16px;
+            font-weight: 600;
+        }
+        header .status {
+            font-size: 13px;
+        }
+        header .status span {
+            margin-left: 8px;
+        }
+        #main {
+            flex: 1;
+            display: flex;
+            overflow: hidden;
+        }
+        #map {
+            flex: 2;
+            min-width: 0;
+        }
+        #side {
+            flex: 1;
+            min-width: 300px;
+            max-width: 480px;
+            border-left: 1px solid #e5e7eb;
+            display: flex;
+            flex-direction: column;
+        }
+        #controls {
+            padding: 8px 12px;
+            border-bottom: 1px solid #e5e7eb;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        button {
+            padding: 4px 10px;
+            border-radius: 4px;
+            border: 1px solid #cbd5e0;
+            background: #f3f4f6;
+            cursor: pointer;
+            font-size: 13px;
+        }
+        button.primary {
+            background: #2563eb;
+            color: white;
+            border-color: #1d4ed8;
+        }
+        button.danger {
+            background: #ef4444;
+            color: white;
+            border-color: #dc2626;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        #msgInfo {
+            font-size: 12px;
+            color: #4b5563;
+        }
+        #log {
+            flex: 1;
+            padding: 8px;
+            font-size: 12px;
+            font-family: Consolas, "Courier New", monospace;
+            background: #0b1120;
+            color: #e5e7eb;
+            overflow-y: auto;
+            white-space: pre-wrap;
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 999px;
+            font-size: 11px;
+            margin-left: 4px;
+        }
+        .badge-ok {
+            background: #bbf7d0;
+            color: #166534;
+        }
+        .badge-bad {
+            background: #fecaca;
+            color: #991b1b;
+        }
+        .badge-warn {
+            background: #fef3c7;
+            color: #92400e;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="title">WebGIS MQTT 轨迹显示（前端独立运行）</div>
+        <div class="status">
+            后端状态：
+            <span id="backendStatus" class="badge badge-bad">未检测</span>
+            MQTT 连接：
+            <span id="connStatus" class="badge badge-bad">未知</span>
+            <span>消息数：<span id="msgCount">0</span></span>
+        </div>
+    </header>
+
+    <div id="main">
+        <div id="map"></div>
+
+        <div id="side">
+            <div id="controls">
+                <button id="btnConnect" class="primary" disabled>连接（开始接收）</button>
+                <button id="btnDisconnect" class="danger" disabled>断开（停止接收）</button>
+                <button id="btnClear">清空轨迹/日志</button>
+
+                <div id="msgInfo">
+                    主题：<code>/dtu_serial_rx</code>（每条消息由后端写入 <code>test_data</code>）
+                </div>
+            </div>
+            <div id="log"></div>
+        </div>
+    </div>
+
+    <script
+        src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        crossorigin=""
+    ></script>
+
+    <script>
+        // ======= 配置：后端地址 =======
+        const BASE_URL = "http://127.0.0.1:5000";
+
+        // 性能相关限制
+        const MAX_LOG_CHARS = 40000;   // 日志最多字符数
+        const MAX_POINTS    = 2000;    // 轨迹最多点数
+        const MAX_BATCH_MSG = 200;     // 每次轮询最多处理多少条
+        const AUTO_MAX_ZOOM = 16;      // 自动缩放的最大缩放级别
+
+        // ======= 地图初始化：卫星 + 普通地图，可切换 =======
+        const map = L.map("map").setView([30.0, 100.0], 5);
+
+        const osmLayer = L.tileLayer(
+            "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+            {
+                maxZoom: 19,
+                attribution: "&copy; OpenStreetMap contributors"
+            }
+        );
+
+        const esriSatLayer = L.tileLayer(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            {
+                maxZoom: 19,
+                attribution:
+                    "Tiles &copy; Esri &mdash; Source: Esri, Earthstar Geographics, " +
+                    "CNES/Airbus DS, USDA, USGS, AeroGRID, IGN, and the GIS User Community"
+            }
+        );
+
+        esriSatLayer.addTo(map);
+
+        const baseLayers = {
+            "卫星影像（Esri）": esriSatLayer,
+            "普通地图（OSM）": osmLayer
+        };
+        L.control.layers(baseLayers, {}).addTo(map);
+
+        // ======= 轨迹相关 =======
+        let trackLatLngs = [];
+        const trackLine = L.polyline(trackLatLngs, { weight: 3, color: "red" }).addTo(map);
+        let lastMarker = null;
+
+        // ======= 状态变量 =======
+        let lastMsgId = 0;
+        let polling = false;
+        let backendAvailable = false;
+
+        // ======= 工具函数 =======
+        function appendLog(text) {
+            const now = new Date();
+            const ts = now.toISOString().replace("T", " ").substring(0, 19);
+            const line = "[" + ts + "] " + text;
+
+            const logDiv = document.getElementById("log");
+            logDiv.textContent += line + "\n";
+            // 超出长度时只保留最后一段，防止 DOM 太大卡死
+            if (logDiv.textContent.length > MAX_LOG_CHARS) {
+                logDiv.textContent = logDiv.textContent.slice(-MAX_LOG_CHARS);
+            }
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        function setBackendStatus(status) {
+            const span = document.getElementById("backendStatus");
+            span.textContent = status.text;
+            span.className = "badge " + status.className;
+        }
+
+        function setConnStatus(text, ok) {
+            const span = document.getElementById("connStatus");
+            span.textContent = text;
+            span.className = "badge " + (ok ? "badge-ok" : "badge-bad");
+        }
+
+        function updateMsgCount(n) {
+            document.getElementById("msgCount").textContent = n;
+        }
+
+        // ======= 经纬度解析：优先解析 $GPCHC 协议 =======
+        function parseLatLngFromPayload(payload) {
+            const raw = payload.trim();
+
+            // 1) 专门解析 $GPCHC,2396,...,lat,lon,...
+            if (raw.startsWith("$GPCHC")) {
+                const parts = raw.split(",");
+                // 按你给的示例：第 13、14 个字段是纬度、经度（索引 12 / 13）
+                if (parts.length >= 14) {
+                    const lat = parseFloat(parts[12]);
+                    const lng = parseFloat(parts[13]);
+                    if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                        return { lat, lng };
+                    }
+                }
+            }
+
+            // 2) JSON: {"lat":..,"lng":..} / {"latitude":..,"longitude":..}
+            try {
+                const obj = JSON.parse(raw);
+                if (typeof obj.lat === "number" && typeof obj.lng === "number") {
+                    return { lat: obj.lat, lng: obj.lng };
+                }
+                if (typeof obj.latitude === "number" && typeof obj.longitude === "number") {
+                    return { lat: obj.latitude, lng: obj.longitude };
+                }
+            } catch (e) {}
+
+            // 3) 简单 "lat,lng"
+            const partsSimple = raw.split(",");
+            if (partsSimple.length >= 2) {
+                const lat = parseFloat(partsSimple[0]);
+                const lng = parseFloat(partsSimple[1]);
+                if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                    return { lat, lng };
+                }
+            }
+
+            // 4) 兜底：从字符串里抓两个数字
+            const nums = raw.match(/-?\d+(?:\.\d+)?/g);
+            if (nums && nums.length >= 2) {
+                let rawA = parseFloat(nums[0]);
+                let rawB = parseFloat(nums[1]);
+
+                function tryDeg(a, b) {
+                    if (Math.abs(a) <= 90 && Math.abs(b) <= 180) {
+                        return { lat: a, lng: b };
+                    }
+                    if (Math.abs(b) <= 90 && Math.abs(a) <= 180) {
+                        return { lat: b, lng: a };
+                    }
+                    return null;
+                }
+
+                let r = tryDeg(rawA, rawB);
+                if (r) return r;
+
+                const candidates = [1e7, 1e6];
+                for (const scale of candidates) {
+                    let a = rawA / scale;
+                    let b = rawB / scale;
+                    r = tryDeg(a, b);
+                    if (r) return r;
+                }
+
+                return { lat: rawB, lng: rawA };
+            }
+
+            return null;
+        }
+
+        // ======= 收到一条消息：画点 + 轨迹 + 自动缩放 =======
+        function handleMessage(msg) {
+            appendLog("Topic: " + msg.topic + ", Payload: " + msg.payload);
+
+            const pos = parseLatLngFromPayload(msg.payload);
+            if (!pos) {
+                appendLog("⚠ 解析坐标失败（不画点），原始 payload: " + msg.payload);
+                return;
+            }
+
+            appendLog(`✅ 解析到坐标: lat=${pos.lat}, lng=${pos.lng}`);
+
+            const latlng = [pos.lat, pos.lng];
+            trackLatLngs.push(latlng);
+
+            // 轨迹点数超过上限时，只保留最近一段
+            if (trackLatLngs.length > MAX_POINTS) {
+                trackLatLngs = trackLatLngs.slice(-MAX_POINTS);
+            }
+
+            trackLine.setLatLngs(trackLatLngs);
+
+            if (lastMarker) {
+                lastMarker.setLatLng(latlng);
+            } else {
+                lastMarker = L.marker(latlng).addTo(map);
+            }
+
+            // 自动缩放（限制最大 zoom）
+            if (trackLatLngs.length === 1) {
+                const z = Math.min(AUTO_MAX_ZOOM, map.getMaxZoom() || AUTO_MAX_ZOOM);
+                map.setView(latlng, z);
+            } else {
+                const bounds = L.latLngBounds(trackLatLngs);
+                map.fitBounds(bounds, {
+                    padding: [40, 40],
+                    maxZoom: AUTO_MAX_ZOOM
+                });
+            }
+        }
+
+        function clearAll() {
+            trackLatLngs = [];
+            trackLine.setLatLngs(trackLatLngs);
+            if (lastMarker) {
+                map.removeLayer(lastMarker);
+                lastMarker = null;
+            }
+            document.getElementById("log").textContent = "";
+            appendLog("已清空轨迹和日志（test_data 中的文件保留）。");
+        }
+
+        // ======= 通用 fetch 封装 =======
+        async function safeFetch(url, options) {
+            try {
+                const res = await fetch(url, options);
+                if (!backendAvailable) {
+                    backendAvailable = true;
+                    setBackendStatus({ text: "在线", className: "badge-ok" });
+                    document.getElementById("btnConnect").disabled = false;
+                }
+                return res;
+            } catch (e) {
+                if (backendAvailable) {
+                    appendLog("后端连接中断：" + e);
+                }
+                backendAvailable = false;
+                setBackendStatus({ text: "离线（等待启动后端）", className: "badge-warn" });
+                document.getElementById("btnConnect").disabled = true;
+                document.getElementById("btnDisconnect").disabled = true;
+                setConnStatus("未知", false);
+                throw e;
+            }
+        }
+
+        // ======= 后端探测 =======
+        async function checkBackend() {
+            try {
+                const res = await fetch(BASE_URL + "/api/health");
+                if (!res.ok) throw new Error("status=" + res.status);
+                if (!backendAvailable) {
+                    appendLog("检测到后端已启动。");
+                }
+                backendAvailable = true;
+                setBackendStatus({ text: "在线", className: "badge-ok" });
+                document.getElementById("btnConnect").disabled = false;
+            } catch (e) {
+                backendAvailable = false;
+                setBackendStatus({ text: "离线（等待启动后端）", className: "badge-warn" });
+                document.getElementById("btnConnect").disabled = true;
+                document.getElementById("btnDisconnect").disabled = true;
+            }
+        }
+
+        // ======= 与后端交互 =======
+        async function fetchStatus() {
+            if (!backendAvailable) return;
+            try {
+                const res = await safeFetch(BASE_URL + "/api/status");
+                const data = await res.json();
+                setConnStatus(data.running ? "已连接 MQTT" : "未连接 MQTT", data.running);
+                updateMsgCount(data.msg_count);
+            } catch (e) {}
+        }
+
+        async function startBackendMQTT() {
+            if (!backendAvailable) {
+                appendLog("后端未在线，无法启动 MQTT。");
+                return;
+            }
+            try {
+                const res = await safeFetch(BASE_URL + "/api/start", { method: "POST" });
+                const data = await res.json();
+                appendLog(data.message);
+                if (data.ok) {
+                    setConnStatus("已连接 MQTT", true);
+                    document.getElementById("btnConnect").disabled = true;
+                    document.getElementById("btnDisconnect").disabled = false;
+                    polling = true;
+                }
+            } catch (e) {
+                appendLog("启动 MQTT 失败: " + e);
+            }
+        }
+
+        async function stopBackendMQTT() {
+            if (!backendAvailable) {
+                appendLog("后端未在线，无需停止。");
+                return;
+            }
+            try {
+                const res = await safeFetch(BASE_URL + "/api/stop", { method: "POST" });
+                const data = await res.json();
+                appendLog(data.message);
+                polling = false;
+                setConnStatus("未连接 MQTT", false);
+                document.getElementById("btnConnect").disabled = false;
+                document.getElementById("btnDisconnect").disabled = true;
+            } catch (e) {
+                appendLog("停止 MQTT 失败: " + e);
+            }
+        }
+
+        async function pollMessagesLoop() {
+            if (!polling || !backendAvailable) {
+                setTimeout(pollMessagesLoop, 1000);
+                return;
+            }
+            try {
+                const res = await safeFetch(BASE_URL + "/api/messages?since_id=" + lastMsgId);
+                const data = await res.json();
+                if (Array.isArray(data) && data.length > 0) {
+                    appendLog("🔄 本次拉取到 " + data.length + " 条新消息。");
+
+                    // 只处理最近 MAX_BATCH_MSG 条，防止一次性太多
+                    let sliceData = data;
+                    if (data.length > MAX_BATCH_MSG) {
+                        sliceData = data.slice(-MAX_BATCH_MSG);
+                    }
+
+                    sliceData.forEach(m => {
+                        lastMsgId = Math.max(lastMsgId, m.id);
+                        handleMessage(m);
+                    });
+
+                    updateMsgCount(lastMsgId);
+                }
+            } catch (e) {
+                // 已在 safeFetch 里处理
+            } finally {
+                setTimeout(pollMessagesLoop, 1000);
+            }
+        }
+
+        // ======= 事件绑定 =======
+        document.getElementById("btnConnect").addEventListener("click", startBackendMQTT);
+        document.getElementById("btnDisconnect").addEventListener("click", stopBackendMQTT);
+        document.getElementById("btnClear").addEventListener("click", clearAll);
+
+        // ======= 启动 =======
+        (async function init() {
+            appendLog("前端已加载。正在检测后端是否运行...");
+            await checkBackend();
+            fetchStatus();
+            polling = true;
+            pollMessagesLoop();
+            setInterval(checkBackend, 3000);
+        })();
+    </script>
+</body>
+</html>

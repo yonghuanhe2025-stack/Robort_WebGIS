@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>路径规划 · Leaflet + OSRM</title>
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+  <!-- Leaflet Routing Machine -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css" />
+  <script src="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.min.js"></script>
+
+  <!-- Geocoder (Nominatim 控件) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.css" />
+  <script src="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.js"></script>
+
+  <style>
+    :root { --bg: #0b1020; --panel: #111831; --muted: #93a4c5; --brand: #5b8cfe; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: #e8eeff; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; }
+    #app { display: grid; grid-template-columns: 360px 1fr; grid-template-rows: 100vh; }
+    #sidebar { padding: 16px; background: var(--panel); border-right: 1px solid #1e2a52; display: flex; flex-direction: column; gap: 12px; }
+    h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .field { display: grid; gap: 6px; }
+    label { font-size: 12px; color: var(--muted); }
+    input[type="text"] { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #2b3a6b; background: #0e1530; color: #e8eeff; outline: none; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    button { padding: 10px 12px; border-radius: 12px; border: 1px solid #2b3a6b; background: #0e1530; color: #e8eeff; cursor: pointer; }
+    button.primary { background: linear-gradient(135deg, #5b8cfe, #8ea2ff); color: #0b1020; border: none; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .tip { background: #0e1530; border: 1px dashed #2b3a6b; padding: 10px 12px; border-radius: 12px; font-size: 12px; line-height: 1.4; }
+    .chip { background: #0e1530; border: 1px solid #2b3a6b; padding: 6px 10px; border-radius: 999px; font-size: 12px; color: var(--muted); }
+    #map { height: 100vh; width: 100%; }
+    /* 让 LRM 的指令面板视觉更协调 */
+    .leaflet-routing-container { background: #0e1530; color: #e8eeff; border: 1px solid #2b3a6b; border-radius: 12px; }
+    .leaflet-routing-alt, .leaflet-routing-geocoders input { color: #e8eeff; }
+    .leaflet-routing-geocoders input { background: #0e1530; border: 1px solid #2b3a6b; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div>
+        <h1>路径规划</h1>
+        <div class="muted">Leaflet + OSRM（无需密钥）。</div>
+      </div>
+
+      <div class="field">
+        <label for="start">起点（地址或“lat,lng”）</label>
+        <input id="start" type="text" placeholder="例如：天安门 或 39.9087,116.3975" />
+      </div>
+      <div class="field">
+        <label for="end">终点（地址或“lat,lng”）</label>
+        <input id="end" type="text" placeholder="例如：北京南站 或 39.865,116.378" />
+      </div>
+      <div class="row">
+        <button id="btnRoute" class="primary">规划路线</button>
+        <button id="btnSwap" title="交换起终点">交换</button>
+        <button id="btnClear" title="清除">清除</button>
+      </div>
+
+      <div class="row">
+        <span class="chip">技巧：在地图上点击添加点；第一个=起点，最后一个=终点；中间为途经点。拖拽标记可微调。</span>
+      </div>
+
+      <div class="tip">
+        <strong>说明</strong><br />
+        默认调用 <code>router.project-osrm.org</code> 的公开 OSRM Demo 服务，适合 Demo 或小规模使用。若用于生产，请自建 OSRM 或改用商业 API（如 Mapbox Directions、GraphHopper）。
+      </div>
+    </aside>
+    <main>
+      <div id="map"></div>
+    </main>
+  </div>
+
+  <script>
+    // —— 基础地图 ——
+    const map = L.map('map', { zoomControl: false }).setView([35.86166, 104.19540], 4); // 默认聚焦中国大陆
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    // 暗黑底图（CARTO Dark Matter，无密钥）
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+    }).addTo(map);
+
+    // 地理编码（Nominatim，仅中国）
+    const geocoder = L.Control.Geocoder.nominatim({ geocodingQueryParams: { countrycodes: 'cn' } });
+
+    // —— 中文本地化（Leaflet Routing Machine）——
+    L.Routing.Localization = L.Routing.Localization || {};
+    L.Routing.Localization['zh'] = {
+      directions: {
+        N: '向北', NE: '东北', E: '向东', SE: '东南', S: '向南', SW: '西南', W: '向西', NW: '西北',
+        SlightRight: '稍向右', Right: '右转', SharpRight: '急右转',
+        SlightLeft: '稍向左', Left: '左转', SharpLeft: '急左转', Uturn: '掉头'
+      },
+      instructions: {
+        Head: ['从{road}出发', ''],
+        Continue: ['继续沿{road}', ''],
+        SlightRight: ['稍向右转进入{road}', ''],
+        Right: ['右转进入{road}', ''],
+        SharpRight: ['急右转进入{road}', ''],
+        TurnAround: ['请掉头', ''],
+        SlightLeft: ['稍向左转进入{road}', ''],
+        Left: ['左转进入{road}', ''],
+        SharpLeft: ['急左转进入{road}', ''],
+        WaypointReached: ['到达途经点', ''],
+        Roundabout: ['在环岛取{exit}出口，进入{road}', ''],
+        DestinationReached: ['到达终点', ''],
+        Fork: ['在岔路口{modifier}，进入{road}', ''],
+        Merge: ['并入{road}', ''],
+        OnRamp: ['上匝道进入{road}', ''],
+        OffRamp: ['下匝道进入{road}', ''],
+        EndOfRoad: ['道路尽头{modifier}，进入{road}', ''],
+        UseLane: ['按{lanes}车道行驶', '']
+      },
+      formatOrder: function (n) { return '第' + n + '个'; },
+      distanceTemplate: '{value}{unit}',
+      units: { km: '公里', m: '米' },
+      timeTemplate: '{hh}小时{mm}分钟'
+    };
+
+    // 路由控制器（OSRM v1）
+    const routingControl = L.Routing.control({
+      waypoints: [],
+      router: L.Routing.osrmv1({
+        serviceUrl: 'https://router.project-osrm.org/route/v1',
+        profile: 'driving',
+        timeout: 10000
+      }),
+      geocoder: geocoder,
+      routeWhileDragging: true,
+      showAlternatives: true,
+      formatter: new L.Routing.Formatter({ language: 'zh', units: 'metric', roundingSensitivity: 1 }),
+      altLineOptions: { styles: [{ opacity: 0.7, weight: 6 }, { opacity: 0.9, weight: 3, dashArray: '7,12' }] },
+      createMarker: function(i, wp, nWps) {
+        return L.marker(wp.latLng, { draggable: true }).bindTooltip(i === 0 ? '起点' : (i === nWps - 1 ? '终点' : '途经点'), {permanent: false});
+      }
+    }).addTo(map);
+
+    // —— 工具与元素 ——
+    const $ = (sel) => document.querySelector(sel);
+    const startInput = $('#start');
+    const endInput = $('#end');
+    const btnRoute = $('#btnRoute');
+    const btnSwap = $('#btnSwap');
+    const btnClear = $('#btnClear');
+
+    // —— 自动从输入框生成路线（去抖 500ms）——
+    function debounce(fn, wait){ let t; return (...args)=>{ clearTimeout(t); t=setTimeout(()=>fn(...args), wait); }; }
+    const autoFromInputs = debounce(async ()=>{
+      const s = startInput.value.trim();
+      const e = endInput.value.trim();
+      if (!s || !e) return;
+      const [sLL, eLL] = await Promise.all([toLatLng(s), toLatLng(e)]);
+      if (sLL && eLL) {
+        routingControl.setWaypoints([ L.latLng(sLL[0], sLL[1]), L.latLng(eLL[0], eLL[1]) ]);
+      }
+    }, 500);
+    startInput.addEventListener('input', autoFromInputs);
+    endInput.addEventListener('input', autoFromInputs);
+
+    // 规划按钮：优先使用地图上的点；否则回退到输入框解析
+    btnRoute.addEventListener('click', async () => {
+      const wps = routingControl.getWaypoints().filter(w => w && w.latLng);
+      if (wps.length >= 2) {
+        routingControl.setWaypoints(wps);
+        const latlngs = wps.map(w => [w.latLng.lat, w.latLng.lng]);
+        map.fitBounds(L.latLngBounds(latlngs).pad(0.25));
+        return;
+      }
+      const s = startInput.value.trim();
+      const e = endInput.value.trim();
+      if (!s || !e) { alert('请先在地图上至少放置两个点，或填写起点与终点'); return; }
+      const [sLL, eLL] = await Promise.all([toLatLng(s), toLatLng(e)]);
+      if (!sLL || !eLL) { alert('无法解析地址，请检查输入'); return; }
+      routingControl.setWaypoints([L.latLng(sLL[0], sLL[1]), L.latLng(eLL[0], eLL[1])]);
+      map.fitBounds(L.latLngBounds([sLL, eLL]).pad(0.25));
+    });
+
+    btnSwap.addEventListener('click', () => {
+      const wps = routingControl.getWaypoints().filter(w => w && w.latLng);
+      if (wps.length >= 2) {
+        const first = wps[0]; const last = wps[wps.length - 1];
+        wps[0] = last; wps[wps.length - 1] = first;
+        routingControl.setWaypoints(wps);
+      } else {
+        const a = startInput.value; startInput.value = endInput.value; endInput.value = a;
+        btnRoute.click();
+      }
+    });
+
+    btnClear.addEventListener('click', () => {
+      startInput.value = ''; endInput.value = '';
+      routingControl.setWaypoints([]);
+      document.querySelectorAll('.leaflet-routing-geocoder input').forEach(i => i.value = '');
+    });
+
+    // 点击地图：第一个为起点，最后一个为终点，中间均为途经点
+    map.on('click', (e) => {
+      const wps = routingControl.getWaypoints().slice();
+      wps.push(new L.Routing.Waypoint(e.latlng));
+      routingControl.setWaypoints(wps);
+
+      if (wps.length >= 1) {
+        const first = wps[0].latLng;
+        startInput.value = `${first.lat.toFixed(6)},${first.lng.toFixed(6)}`;
+      }
+      if (wps.length >= 2) {
+        const last = wps[wps.length - 1].latLng;
+        endInput.value = `${last.lat.toFixed(6)},${last.lng.toFixed(6)}`;
+      }
+    });
+
+    // 调整 LRM 内部输入框与按钮为中文；路线生成后自适应视野
+    function localizeRoutingUI() {
+      const inputs = document.querySelectorAll('.leaflet-routing-geocoder input');
+      if (inputs[0]) inputs[0].placeholder = '起点';
+      if (inputs[1]) inputs[1].placeholder = '终点';
+      document.querySelectorAll('.leaflet-routing-alt h3').forEach(h => { if (h.textContent.trim()) h.textContent = '备用路线'; });
+      const btn = document.querySelector('.leaflet-routing-container .leaflet-routing-collapse-btn');
+      if (btn) btn.title = '收起/展开';
+    }
+    setTimeout(localizeRoutingUI, 0);
+    routingControl.on('routesfound', (e)=>{
+      localizeRoutingUI();
+      if (e.routes && e.routes[0]) {
+        const coords = e.routes[0].coordinates.map(p=>[p.lat, p.lng]);
+        map.fitBounds(L.latLngBounds(coords).pad(0.2));
+      }
+    });
+    routingControl.on('waypointschanged', localizeRoutingUI);
+
+    // 如需默认定位到用户当前位置，可将下方代码取消注释
+    // if (navigator.geolocation) {
+    //   navigator.geolocation.getCurrentPosition((pos) => {
+    //     const { latitude, longitude } = pos.coords;
+    //     map.setView([latitude, longitude], 13);
+    //   }, () => {/* 忽略错误，保持默认视图 */});
+    // }
+
+    // 将地址/坐标文本解析为 [lat, lng]
+    async function toLatLng(text) {
+      const m = text.match(/^\\s*(-?\\d+\\.?\\d*)\\s*,\\s*(-?\\d+\\.?\\d*)\\s*$/);
+      if (m) return [parseFloat(m[1]), parseFloat(m[2])];
+      try {
+        const results = await new Promise((resolve) => {
+          geocoder.geocode(text, (res) => res && res.length ? resolve(res) : resolve([]));
+        });
+        if (results.length) {
+          const c = results[0].center || results[0].bbox?.getCenter();
+          if (c) return [c.lat, c.lng];
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    // 将当前路线导出为 GeoJSON（可按需接入 GPX/KML）
+    function exportGeoJSON() {
+      const lines = [];
+      const alts = routingControl._routes || [];
+      alts.forEach(r => {
+        const coords = r.coordinates.map(p => [p.lng, p.lat]);
+        lines.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: { summary: r.summary } });
+      });
+      return { type: 'FeatureCollection', features: lines };
+    }
+
+    // 便捷导出按钮（放在 LRM 容器内）
+    routingControl.on('routeselected', () => { ensureExportButton(); });
+    routingControl.on('waypointschanged', () => {
+      const wps = routingControl.getWaypoints().filter(w => w && w.latLng);
+      if (wps.length >= 1) {
+        const first = wps[0].latLng; startInput.value = `${first.lat.toFixed(6)},${first.lng.toFixed(6)}`;
+      } else { startInput.value = ''; }
+      if (wps.length >= 2) {
+        const last = wps[wps.length - 1].latLng; endInput.value = `${last.lat.toFixed(6)},${last.lng.toFixed(6)}`;
+      } else { endInput.value = ''; }
+    });
+
+    function ensureExportButton() {
+      const container = document.querySelector('.leaflet-routing-container');
+      if (!container || container.querySelector('.export-btn')) return;
+      const btn = document.createElement('button');
+      btn.textContent = '导出 GeoJSON';
+      btn.className = 'export-btn';
+      btn.style.cssText = 'margin:8px 10px;padding:8px 10px;border-radius:10px;border:1px solid #2b3a6b;background:#0e1530;color:#e8eeff;cursor:pointer;';
+      btn.addEventListener('click', () => {
+        const data = exportGeoJSON();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'route.geojson'; a.click();
+        URL.revokeObjectURL(url);
+      });
+      container.appendChild(btn);
+    }
+  </script>
+</body>
+</html>

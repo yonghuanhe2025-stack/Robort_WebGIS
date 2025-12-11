@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>误差曲线 · 极简科技版</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" />
+<style>
+  :root{
+    --bg:#0b1220;--panel:#0f172a;--panel-2:#0b1428;--text:#e5e7eb;--muted:#94a3b8;--line:#1f2a3a;
+    --ok:#34d399;--warn:#f59e0b;--bad:#fb7185;--pri:#60a5fa;
+  }
+  html,body{height:100%}
+  html{background:var(--bg)}
+  body{margin:0;color:var(--text);font:14px/1.6 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;background:var(--bg)}
+  /* 柔和科技感背景 */
+  .bg{position:fixed;inset:-20vmax;z-index:-2;pointer-events:none;
+    background:
+      radial-gradient(60vmax 60vmax at 80% 20%, #1b2a4c55, transparent 60%),
+      radial-gradient(50vmax 50vmax at 10% 90%, #0e3b2a55, transparent 55%),
+      linear-gradient(#0b1220,#0b1220)}
+  .grid{position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.16;
+    background:
+      linear-gradient(transparent 49%, #10192b 50%, transparent 51%),
+      linear-gradient(90deg, transparent 49%, #10192b 50%, transparent 51%);
+    background-size:60px 60px;
+    -webkit-mask:radial-gradient(70% 70% at 50% 50%, #000 55%, transparent 100%);
+            mask:radial-gradient(70% 70% at 50% 50%, #000 55%, transparent 100%)}
+  .noise{position:fixed;inset:0;z-index:-1;opacity:.05;mix-blend-mode:overlay;pointer-events:none;
+    background-image:url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAABhJREFUeNrswTEBAAAAwqD1T20ND6AAAAAAAAAAwC8GAAE7AAE1AAAAAElFTkSuQmCC')}
+
+  .viewport{height:100vh;display:grid;grid-template-rows:repeat(3,1fr)}
+  .section{position:relative;overflow:hidden;background:linear-gradient(180deg,var(--panel),var(--panel-2));border-top:1px solid var(--line)}
+  .section:first-child{border-top:none}
+  .section::before{content:"";position:absolute;inset:0 0 auto 0;height:1px;background:linear-gradient(90deg,transparent,#3b82f620,transparent)}
+
+  .title{position:absolute;left:14px;top:12px;z-index:2;display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:12px;
+    font-size:13px;color:#dbe3f0;background:#02061780;border:1px solid #94a3b836;backdrop-filter:blur(6px)}
+  .badge{margin-left:6px;font-size:11px;color:var(--muted);padding:2px 8px;border:1px solid #94a3b840;border-radius:999px;background:#94a3b81a}
+  .kpi{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-variant-numeric:tabular-nums}
+  .dot{width:8px;height:8px;border-radius:50%}
+
+  .controls{position:absolute;right:12px;top:12px;z-index:2;display:flex;gap:8px;align-items:center}
+  .btn,.select{background:#0206178c;border:1px solid #94a3b836;color:var(--text);border-radius:12px;padding:7px 12px;font-size:12px;backdrop-filter:blur(6px)}
+  .btn{cursor:pointer;transition:.2s ease}
+  .btn:hover{background:#020617cc;transform:translateY(-1px)}
+  .hint{position:absolute;left:14px;bottom:12px;z-index:2;color:var(--muted);font-size:12px;opacity:.85}
+
+  .ribbon{position:absolute;right:-40px;top:18px;transform:rotate(35deg);background:linear-gradient(90deg,#ef4444,#f59e0b);color:#fff;font-weight:600;font-size:12px;padding:4px 42px;letter-spacing:.4px;box-shadow:0 6px 24px #ef444466;display:none;z-index:2}
+  .danger .ribbon{display:block}
+
+  .canvas{position:absolute;inset:0}
+  canvas{width:100% !important;height:100% !important;display:block}
+</style>
+</head>
+<body>
+  <div class="bg"></div>
+  <div class="grid"></div>
+  <div class="noise"></div>
+
+  <div class="viewport">
+    <section class="section" id="sec-lon">
+      <div class="title">经度误差（米）<span class="badge">≤ 0.10 m</span>
+        <span class="kpi"><span class="dot" id="dot-lon"></span><span id="kpi-lon">0.000</span> m</span>
+      </div>
+      <div class="controls">
+        <select class="select" id="speed">
+          <option value="200">5 Hz</option>
+          <option value="100">10 Hz</option>
+          <option value="50">20 Hz</option>
+        </select>
+        <button class="btn" id="toggle">暂停</button>
+        <button class="btn" id="reset">重置</button>
+        <button class="btn" id="fs">全屏</button>
+      </div>
+      <div class="ribbon" id="rb-lon">接近上限</div>
+      <div class="hint">按 F 或使用右上角按钮 进入/退出全屏</div>
+      <div class="canvas"><canvas id="chart-lon"></canvas></div>
+    </section>
+
+    <section class="section" id="sec-lat">
+      <div class="title">纬度误差（米）<span class="badge">≤ 0.10 m</span>
+        <span class="kpi"><span class="dot" id="dot-lat"></span><span id="kpi-lat">0.000</span> m</span>
+      </div>
+      <div class="ribbon" id="rb-lat">接近上限</div>
+      <div class="canvas"><canvas id="chart-lat"></canvas></div>
+    </section>
+
+    <section class="section" id="sec-spd">
+      <div class="title">速度误差（m/s）<span class="badge">≤ 0.30 m/s</span>
+        <span class="kpi"><span class="dot" id="dot-spd"></span><span id="kpi-spd">0.000</span> m/s</span>
+      </div>
+      <div class="ribbon" id="rb-spd">接近上限</div>
+      <div class="canvas"><canvas id="chart-spd"></canvas></div>
+    </section>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script>
+    // ===== 常量 =====
+    const POS_MAX = 0.10; // m
+    const SPD_MAX = 0.30; // m/s
+    const metersPerDegLat = 111320;
+    const metersPerDegLon = (latDeg) => metersPerDegLat * Math.cos(latDeg * Math.PI / 180);
+
+    // ===== 工具 =====
+    const $ = (sel) => document.querySelector(sel);
+    const clamp01 = (x) => Math.max(0, Math.min(1, x));
+    function randn(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+
+    // ===== Chart.js 插件：阈值带 + 末端发光 + 竖线游标 =====
+    const fxPlugin = {
+      id:'fxPlugin',
+      beforeDatasetsDraw(chart){
+        const {ctx, chartArea, scales:{x,y}} = chart; if(!chartArea) return;
+        const yMax=y.max, safe=yMax*0.8, caution=yMax*0.9;
+        const yPx = (v)=> y.getPixelForValue(v);
+        ctx.save();
+        // 安全区
+        ctx.fillStyle = '#1f513533';
+        ctx.fillRect(chartArea.left, yPx(safe), chartArea.right-chartArea.left, yPx(0)-yPx(safe));
+        // 警告区
+        ctx.fillStyle = '#f59e0b22';
+        ctx.fillRect(chartArea.left, yPx(caution), chartArea.right-chartArea.left, yPx(safe)-yPx(caution));
+        // 临界区
+        ctx.fillStyle = '#fb718522';
+        ctx.fillRect(chartArea.left, yPx(yMax), chartArea.right-chartArea.left, yPx(caution)-yPx(yMax));
+        ctx.restore();
+
+        const ds = chart.data.datasets[0]; if(!ds?.data?.length) return;
+        const lastX = x.getPixelForValue(ds.data[ds.data.length-1].x);
+        ctx.save(); ctx.strokeStyle='#94a3b833'; ctx.setLineDash([4,6]); ctx.lineWidth=1;
+        ctx.beginPath(); ctx.moveTo(lastX, chartArea.top); ctx.lineTo(lastX, chartArea.bottom); ctx.stroke(); ctx.restore();
+      },
+      afterDatasetsDraw(chart){
+        const meta=chart.getDatasetMeta(0); if(!meta?.data?.length) return;
+        const {ctx}=chart; const pt=meta.data[meta.data.length-1];
+        const yMax=chart.options.scales.y.max; const val=chart.data.datasets[0].data.at(-1)?.y ?? 0;
+        const pulse = 6 + 10*clamp01((val/yMax - .8)/.2);
+        const {x,y} = pt.getProps(['x','y']);
+        ctx.save(); ctx.shadowBlur=18+pulse; ctx.shadowColor= val/yMax>.9?'#fb7185':'#60a5fa';
+        ctx.fillStyle= val/yMax>.9?'#fb718588':'#60a5fa66';
+        ctx.beginPath(); ctx.arc(x,y,4+pulse*.25,0,Math.PI*2); ctx.fill(); ctx.restore();
+      }
+    };
+
+    // ===== 图表构造器 =====
+    function makeChart(canvas, label, unit, ymax, dash){
+      return new Chart(canvas.getContext('2d'),{
+        type:'line', plugins:[fxPlugin],
+        data:{datasets:[{label,data:[],pointRadius:0,tension:.25,borderDash:dash||[],
+          segment:{borderColor:(ctx)=>{const {chartArea}=ctx.chart;if(!chartArea) return '#60a5fa';
+            const g=ctx.chart.ctx.createLinearGradient(chartArea.left,0,chartArea.right,0); g.addColorStop(0,'#60a5fa'); g.addColorStop(1,'#34d399'); return g;}, borderWidth:2}}]},
+        options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'nearest',intersect:false},
+          scales:{x:{type:'linear',ticks:{color:'#9aa4b2',callback:(v)=>v.toFixed?v.toFixed(1):v},grid:{color:'rgba(148,163,184,0.12)'}},
+                 y:{min:0,max:ymax,title:{display:true,text:unit,color:'#cbd5e1'},ticks:{color:'#9aa4b2'},grid:{color:'rgba(148,163,184,0.12)'}}},
+          plugins:{legend:{display:false},tooltip:{backgroundColor:'rgba(2,6,23,.8)',borderColor:'rgba(148,163,184,.25)',borderWidth:1,displayColors:false,
+            callbacks:{title:(items)=>items.length?`t = ${items[0].parsed.x.toFixed(2)} s`:'',label:(it)=>`${label}: ${Number(it.parsed.y).toFixed(unit.includes('s')?3:3)} ${unit}`}}}
+        }
+      });
+    }
+
+    // ===== 视图对象封装 =====
+    class MetricView{
+      constructor(key, {max, canvas, kpiEl, dotEl, ribbonEl, dash}){
+        this.key=key; this.max=max; this.kpi=kpiEl; this.dot=dotEl; this.ribbon=ribbonEl;
+        this.chart=makeChart(canvas, key, key.includes('spd')?'速度误差 (m/s)':'位置误差 (米)', max, dash);
+      }
+      push(point){
+        const ds=this.chart.data.datasets[0]; ds.data.push(point);
+        while(ds.data.length>windowLen) ds.data.shift();
+        this.chart.update();
+        this.updateUI(point.y);
+      }
+      updateUI(val){
+        this.kpi.textContent=val.toFixed(3);
+        const ratio=val/this.max; const color = ratio>.9?'var(--bad)':ratio>.8?'var(--warn)':'var(--ok)';
+        this.dot.style.background=color; this.dot.style.boxShadow=`0 0 10px ${color}`;
+        this.ribbon.style.display = ratio>.9?'block':'none';
+        $('#sec-'+this.key)?.classList.toggle('danger', ratio>.9);
+      }
+    }
+
+    // ===== 状态 & 窗口长度 =====
+    let running=true; let tickMs=200; let t=0; let perSec=Math.max(1,Math.round(1000/tickMs)); let windowLen=40*perSec;
+
+    // ===== 初始化三条曲线 =====
+    const views={
+      lon:new MetricView('lon',{max:POS_MAX,canvas:$('#chart-lon'),kpiEl:$('#kpi-lon'),dotEl:$('#dot-lon'),ribbonEl:$('#rb-lon')}),
+      lat:new MetricView('lat',{max:POS_MAX,canvas:$('#chart-lat'),kpiEl:$('#kpi-lat'),dotEl:$('#dot-lat'),ribbonEl:$('#rb-lat'),dash:[6,4]}),
+      spd:new MetricView('spd',{max:SPD_MAX,canvas:$('#chart-spd'),kpiEl:$('#kpi-spd'),dotEl:$('#dot-spd'),ribbonEl:$('#rb-spd'),dash:[2,2]}),
+    };
+
+    // ===== 数据步进 =====
+    function step(){
+      if(!running) return;
+      t += tickMs/1000; // s
+      // 真实轨迹（简化模型）
+      const latT = 31.23 + 0.00015*Math.sin(t/4) + 0.00005*t;
+      const lonT = 121.47 + 0.0002 *Math.cos(t/5) + 0.00006*t;
+      const spdT = 15 + 2*Math.sin(t/6);
+
+      // 设定噪声（3σ≈阈值）
+      const posStd=POS_MAX/3, spdStd=SPD_MAX/3;
+      const latNoise=(posStd*randn())/metersPerDegLat;
+      const lonNoise=(posStd*randn())/Math.max(1, metersPerDegLon(latT));
+      const spdNoise= spdStd*randn();
+
+      // 测量
+      const latM=latT+latNoise, lonM=lonT+lonNoise, spdM=spdT+spdNoise;
+
+      // 误差并钳位
+      const latErr=Math.min(Math.abs(latM-latT)*metersPerDegLat, POS_MAX);
+      const lonErr=Math.min(Math.abs(lonM-lonT)*Math.max(1, metersPerDegLon(latT)), POS_MAX);
+      const spdErr=Math.min(Math.abs(spdM-spdT), SPD_MAX);
+
+      // 推送
+      views.lon.push({x:t,y:lonErr});
+      views.lat.push({x:t,y:latErr});
+      views.spd.push({x:t,y:spdErr});
+    }
+
+    // ===== 定时器（可调采样率） =====
+    let timer=null; function start(){timer=setInterval(step,tickMs)} function stop(){if(timer)clearInterval(timer); timer=null}
+    function restart(){stop(); start()}
+    start();
+
+    // ===== 控件 =====
+    const toggleBtn=$('#toggle'), resetBtn=$('#reset'), speedSel=$('#speed'), fsBtn=$('#fs');
+    toggleBtn.addEventListener('click',()=>{running=!running; toggleBtn.textContent=running?'暂停':'继续'; if(running) restart(); else stop();});
+    resetBtn.addEventListener('click',()=>{t=0; Object.values(views).forEach(v=>{v.chart.data.datasets[0].data.length=0; v.chart.update();});});
+    speedSel.addEventListener('change',e=>{tickMs=+e.target.value; perSec=Math.max(1,Math.round(1000/tickMs)); windowLen=40*perSec; if(running) restart();});
+    fsBtn.addEventListener('click',()=>{ if(!document.fullscreenElement){document.documentElement.requestFullscreen().catch(()=>{});} else {document.exitFullscreen().catch(()=>{});} });
+    document.addEventListener('keydown',e=>{ if(e.key.toLowerCase()==='f'){ fsBtn.click(); }});
+  </script>
+</body>
+</html>

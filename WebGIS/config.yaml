@@ -1,0 +1,47 @@
+# 系统主标题（顶部显示）
+title: 路径规划通过性验证系统
+
+# 默认激活的面板 id（可选，不写就用第一个）
+default_panel: map
+
+panels:
+  - id: camera         # DOM id，建议用字母/数字/短横线
+    name: 驾驶视角     # 主大屏 iframe 的 title
+    tag: 驾驶视角      # 底部小标签文字
+    src: camera.html   # 本地页面
+
+  - id: map
+    name: 地图加载
+    tag: 地图加载
+    src: googlemaps.html
+
+  - id: path-plan
+    name: 路径规划
+    tag: 路径规划
+    src: 数据分析.html
+
+  - id: area
+    name: 通行区域
+    tag: 通行区域
+    src: 路径规划.html
+
+  - id: verify
+    name: 通行验证
+    tag: 通行验证
+    src: https://www.google.com/intl/zh-cn/earth/index.html
+
+  - id: analysis
+    name: 数据分析
+    tag: 数据分析
+    src: 数据分析.html
+
+  - id: 高德
+    name: 高德
+    tag: 高德
+    src: https://mobile.amap.com/cn/
+
+  - id: mqtt-monitor
+    name: MQTT 实时监控
+    tag: MQTT监控
+    src: web_frontend.html
+
